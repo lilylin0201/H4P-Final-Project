@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Mourning Flower: screen</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0b0e; overflow: hidden; }
+  canvas { display: block; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.11.3/p5.min.js"></script>
+</head>
+<body>
+<script>
+// ===============================================================
+// SETTINGS: change freely
+// ===============================================================
+const BG = [11, 11, 14];
+const PETAL = [244, 228, 242];     // orchid petals: white with a lavender tint
+const BLUSH = [226, 150, 200];     // pink blush toward the center
+const LIP = [196, 64, 138];        // the orchid's lip (labellum), deep magenta
+const CENTER = [246, 205, 120];    // small yellow throat
+const STEM = [120, 150, 110];      // orchid spike, muted green
+const LEAF = [96, 140, 104];       // broad leaves at the base
+const BUBBLE_HER = [70, 38, 54];   // physical flower's bubbles
+const BUBBLE_FRIEND = [38, 50, 70];// digital flower's bubbles (the audience)
+const TEXT_COLOR = [240, 232, 236];
+const FONT = 'Georgia';
+const LEAN_TOWARD = 1;             // 1 = leans right (physical flower on the right), -1 = left
+const MAX_BUBBLES = 4;             // last two exchanges
+
+// ===============================================================
+// STATE
+// ===============================================================
+let ws, connected = false;
+let serverState = 'resting';
+let motion = 'rest';               // digital flower's current motion
+let motionUntil = 0;
+let stemAngle = 0, headAngle = 0, presence = 0.15;
+let bubbles = [];
+let showHud = true;
+let particles = [];
+
+// ===============================================================
+// CONNECTION
+// ===============================================================
+function connect() {
+  ws = new WebSocket(`ws://${location.host || 'localhost:3000'}/?role=screen`);
+  ws.onopen = () => connected = true;
+  ws.onclose = () => { connected = false; setTimeout(connect, 2000); };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === 'state') serverState = msg.state;
+    if (msg.type === 'bubble') addBubble(msg.speaker, msg.text);
+    if (msg.type === 'motion' && msg.who === 'friend') setMotion(msg.action);
+    if (msg.type === 'reset') dissolve();
+  };
+}
+
+function setMotion(action, ms = 0) {
+  motion = action;
+  motionUntil = ms ? millis() + ms : 0;
+}
+
+// ===============================================================
+// p5
+// ===============================================================
+function setup() {
+  createCanvas(windowWidth, windowHeight);
+  angleMode(DEGREES);
+  textFont(FONT);
+  connect();
+}
+
+function draw() {
+  background(...BG);
+  const t = millis() / 1000;
+
+  // She is only really "here" in the dark
+  const targetPresence = serverState === 'resting' ? 0.12 : 1;
+  presence = lerp(presence, targetPresence, 0.03);
+
+  if (motionUntil && millis() > motionUntil) setMotion('rest');
+
+  // Where the flower wants to be
+  let stemGoal = sin(t * 0.7) * 2.2;                    // idle sway
+  let headGoal = sin(t * 0.9 + 1) * 3;
+  if (motion === 'bob')  headGoal = sin(t * 7) * 7;     // talking nods
+  if (motion === 'lean') { stemGoal = 16; headGoal = 14; }
+
+  stemAngle = lerp(stemAngle, stemGoal * LEAN_TOWARD, 0.04);
+  headAngle = lerp(headAngle, headGoal * LEAN_TOWARD, 0.1);
+
+  drawFlower(width * 0.32, height * 0.95, min(height * 0.55, 520), t);
+  updateBubbles();
+  updateParticles();
+  drawHud();
+}
+
+// ===============================================================
+// THE FLOWER
+// ===============================================================
+let headPos = { x: 0, y: 0 };
+
+function drawFlower(baseX, baseY, h, t) {
+  const a = presence;
+  const breathe = 1 + sin(t * 1.3) * 0.015;
+
+  // Stem tip: rotate straight-up stem by stemAngle
+  const tipX = baseX + sin(stemAngle) * h;
+  const tipY = baseY - cos(stemAngle) * h;
+  // Control point stays lower and straighter, so the stem curves
+  const cX = baseX + sin(stemAngle * 0.35) * h * 0.55;
+  const cY = baseY - h * 0.55;
+  headPos = { x: tipX, y: tipY };
+
+  drawingContext.shadowBlur = 25 * a;
+  drawingContext.shadowColor = `rgba(${PETAL.join(',')},${0.35 * a})`;
+
+  // Broad orchid leaves at the base (they stay put; only the spike moves)
+  noStroke();
+  fill(...LEAF, 150 * a);
+  leaf(baseX, baseY - 6, -72, 1, 1.25);
+  leaf(baseX, baseY - 6, -108, 1, 1.15);
+  fill(...LEAF, 120 * a);
+  leaf(baseX, baseY - 10, -55, 1, 0.9);
+
+  // Flower spike: thin and arching
+  noFill();
+  stroke(...STEM, 210 * a);
+  strokeWeight(4);
+  bezier(baseX, baseY, cX, cY, cX, cY, tipX, tipY);
+
+  // Two small buds along the spike
+  noStroke();
+  fill(...PETAL, 150 * a);
+  for (const s of [0.72, 0.84]) {
+    const bx = bezierPoint(baseX, cX, cX, tipX, s);
+    const by = bezierPoint(baseY, cY, cY, tipY, s);
+    push();
+    translate(bx, by);
+    rotate(stemAngle + (s === 0.72 ? -35 : 30) + sin(t + s * 10) * 4);
+    ellipse(0, -10, 14, 22);
+    pop();
+  }
+
+  // Orchid head
+  push();
+  translate(tipX, tipY);
+  rotate(stemAngle * 0.8 + headAngle);
+  scale(breathe);
+  drawOrchid(t, a);
+  pop();
+
+  drawingContext.shadowBlur = 0;
+}
+
+function drawOrchid(t, a) {
+  const flutter = (i) => sin(t * 0.8 + i) * 1.5;
+  noStroke();
+
+  // 3 sepals: one on top, two angled down behind the petals
+  fill(...PETAL, 175 * a);
+  for (const [ang, i] of [[0, 0], [128, 1], [-128, 2]]) {
+    push();
+    rotate(ang + flutter(i));
+    ellipse(0, -46, 34, 74);
+    pop();
+  }
+
+  // 2 broad, round side petals
+  for (const [ang, i] of [[72, 3], [-72, 4]]) {
+    push();
+    rotate(ang + flutter(i));
+    fill(...PETAL, 200 * a);
+    ellipse(0, -46, 76, 82);
+    fill(...BLUSH, 70 * a);            // soft pink near the center
+    ellipse(0, -26, 40, 40);
+    pop();
+  }
+
+  // The lip: a frilly magenta pouch below the center
+  push();
+  translate(0, 22);
+  rotate(flutter(5));
+  fill(...LIP, 215 * a);
+  ellipse(-14, -4, 22, 26);            // side lobes
+  ellipse(14, -4, 22, 26);
+  ellipse(0, 14, 36, 34);              // front lobe
+  fill(...LIP, 255 * a);
+  ellipse(-8, 28, 10, 12);             // little frills
+  ellipse(8, 28, 10, 12);
+  fill(...CENTER, 230 * a);
+  ellipse(0, -2, 14, 10);              // yellow throat
+  pop();
+
+  // Column (the tiny white center)
+  fill(255, 250, 252, 230 * a);
+  ellipse(0, 0, 14, 20);
+}
+
+function leaf(x, y, ang, side, size = 1) {
+  push();
+  translate(x, y);
+  rotate(ang);
+  scale(size);
+  beginShape();
+  vertex(0, 0);
+  bezierVertex(40 * side, -34, 120 * side, -30, 150 * side, 0);
+  bezierVertex(120 * side, 26, 40 * side, 30, 0, 0);
+  endShape(CLOSE);
+  pop();
+}
+
+// ===============================================================
+// BUBBLES: float up, fade, only the last two exchanges stay
+// ===============================================================
+function addBubble(speaker, text) {
+  textSize(22);
+  const lines = wrap(text, 300);
+  const b = {
+    speaker, lines,
+    w: max(...lines.map((l) => textWidth(l))) + 40,
+    h: lines.length * 30 + 26,
+    y: height * 0.78, alpha: 0, dying: false,
+  };
+  bubbles.push(b);
+  const alive = bubbles.filter((x) => !x.dying);
+  if (alive.length > MAX_BUBBLES) alive[0].dying = true;
+}
+
+function updateBubbles() {
+  const alive = bubbles.filter((b) => !b.dying);
+  // newest sits lowest; older ones stack above it
+  let stackY = height * 0.78;
+  for (let i = alive.length - 1; i >= 0; i--) {
+    const b = alive[i];
+    b.targetY = stackY - b.h;
+    stackY = b.targetY - 18;
+  }
+
+  textSize(22);
+  textAlign(LEFT, TOP);
+  for (const b of bubbles) {
+    if (b.dying) { b.alpha -= 4; b.y -= 1.2; }
+    else {
+      b.y = lerp(b.y, b.targetY, 0.06);
+      b.alpha = min(255, b.alpha + 6);
+    }
+    // older bubbles look more faded
+    const age = alive.length - 1 - alive.indexOf(b);
+    if (!b.dying) b.fade = map(age, 0, MAX_BUBBLES - 1, 1, 0.45);
+    const fade = b.fade ?? 1;            // dying bubbles keep their faded look
+    const a = max(0, b.alpha) * fade;
+
+    const x = b.speaker === 'friend'
+      ? headPos.x + 70                     // next to the digital flower
+      : width - b.w - width * 0.06;        // her side (toward the physical flower)
+
+    const col = b.speaker === 'her' ? BUBBLE_HER : BUBBLE_FRIEND;
+    noStroke();
+    fill(...col, a * 0.9);
+    rect(x, b.y, b.w, b.h, 20);
+    fill(...TEXT_COLOR, a);
+    b.lines.forEach((l, i) => text(l, x + 20, b.y + 14 + i * 30));
+  }
+  bubbles = bubbles.filter((b) => b.alpha > 0 || !b.dying);
+}
+
+function wrap(str, maxW) {
+  const words = str.split(' ');
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (textWidth(test) > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+// ===============================================================
+// LIGHTS ON: everything dissolves
+// ===============================================================
+function dissolve() {
+  for (const b of bubbles) b.dying = true;
+  setMotion('rest');
+  for (let i = 0; i < 60; i++) {
+    particles.push({
+      x: headPos.x + random(-60, 60), y: headPos.y + random(-60, 60),
+      vx: random(-0.4, 0.4), vy: random(-1.2, -0.2), a: random(120, 220),
+    });
+  }
+}
+
+function updateParticles() {
+  noStroke();
+  for (const p of particles) {
+    p.x += p.vx; p.y += p.vy; p.a -= 2;
+    fill(...PETAL, p.a);
+    circle(p.x, p.y, 4);
+  }
+  particles = particles.filter((p) => p.a > 0);
+}
+
+// ===============================================================
+// HELPERS
+// ===============================================================
+function drawHud() {
+  if (!showHud) return;
+  textSize(12);
+  textAlign(LEFT, BOTTOM);
+  fill(255, 40);
+  text(`${connected ? 'connected' : 'not connected'} · ${serverState} · D dim · L lights · B bob · K kiss · F fullscreen · H hide`, 14, height - 10);
+}
+
+function keyPressed() {
+  const k = key.toLowerCase();
+  if (k === 'd' && connected) ws.send(JSON.stringify({ type: 'light', value: 'dark' }));
+  if (k === 'l' && connected) ws.send(JSON.stringify({ type: 'light', value: 'light' }));
+  if (k === 'b') setMotion('bob', 2500);   // preview only
+  if (k === 'k') setMotion('lean', 3500);  // preview only
+  if (k === 'f') fullscreen(!fullscreen());
+  if (k === 'h') showHud = !showHud;
+}
+
+function windowResized() { resizeCanvas(windowWidth, windowHeight); }
+</script>
+</body>
+</html>

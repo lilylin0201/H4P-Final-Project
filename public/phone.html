@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speak to her</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; justify-content: center;
+         padding: 24px; box-sizing: border-box; background: #111; color: #eee;
+         font-family: Georgia, serif; }
+  h1 { font-weight: normal; font-size: 22px; margin: 0 0 8px; }
+  p.sub { color: #999; margin: 0 0 24px; font-size: 15px; }
+  textarea { width: 100%; box-sizing: border-box; height: 90px; padding: 12px; font-size: 17px;
+             font-family: inherit; background: #1d1d1d; color: #eee; border: 1px solid #333;
+             border-radius: 10px; resize: none; }
+  .row { display: flex; gap: 10px; margin-top: 12px; }
+  button { flex: 1; padding: 14px; font-size: 16px; font-family: inherit; border-radius: 10px;
+           border: 1px solid #444; background: #222; color: #eee; }
+  button.kiss { background: #3a1f2b; border-color: #6b3a50; }
+  #notice { margin-top: 18px; min-height: 22px; color: #c9a; font-size: 15px; }
+</style>
+</head>
+<body>
+  <h1>You are the flower she lost.</h1>
+  <p class="sub">Answer her.</p>
+  <textarea id="msg" maxlength="140" placeholder="Say something to her..."></textarea>
+  <div class="row">
+    <button id="send">Send</button>
+    <button id="kiss" class="kiss">Ask for a kiss</button>
+  </div>
+  <div id="notice"></div>
+
+<script>
+  const notice = document.getElementById('notice');
+  const box = document.getElementById('msg');
+  let ws;
+
+  function connect() {
+    ws = new WebSocket(`ws://${location.host}/?role=phone`);
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'notice') notice.textContent = msg.text;
+    };
+    ws.onclose = () => setTimeout(connect, 2000);
+  }
+  connect();
+
+  function send(obj) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+    else notice.textContent = 'Reconnecting...';
+  }
+
+  document.getElementById('send').onclick = () => {
+    const text = box.value.trim();
+    if (!text) { notice.textContent = 'Write something first.'; return; }
+    send({ type: 'message', text });
+    box.value = '';
+  };
+  document.getElementById('kiss').onclick = () => send({ type: 'kiss' });
+</script>
+</body>
+</html>
