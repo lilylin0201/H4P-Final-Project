@@ -40,6 +40,11 @@
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
       if (msg.type === 'notice') notice.textContent = msg.text;
+      if (msg.type === 'rejected') {
+        // blocked by the filter: put their words back so they can change them
+        notice.textContent = msg.notice;
+        if (!box.value) box.value = msg.text;
+      }
     };
     ws.onclose = () => setTimeout(connect, 2000);
   }

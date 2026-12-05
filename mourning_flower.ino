@@ -16,8 +16,8 @@
 
 // ---------- PINS ----------
 const int LIGHT_PIN = A0;
-const int HEAD_PIN  = 9;
-const int STEM_PIN  = 10;
+const int HEAD_PIN  = D9;
+const int STEM_PIN  = D10;
 
 // ---------- LIGHT SENSOR (calibrate these, see notes) ----------
 const int DARK_BELOW  = 300;            // reading below this = dark
@@ -26,14 +26,16 @@ const unsigned long STABLE_MS = 800;    // must stay changed this long
 const bool DEBUG_LIGHT = false;         // true = print readings to tune
 
 // ---------- SERVO ANGLES (tune to your build) ----------
-const int HEAD_REST  = 90;              // head looking forward
-const int HEAD_BOB   = 12;              // how far she nods (degrees)
+// Head: resting angle is 30 degrees to the left of the old 90.
+// If the head turned RIGHT instead of left, change 120 to 60.
+const int HEAD_REST  = 120;             // head's resting position
+const int HEAD_BOB   = 12;              // how far she nods either side of rest (degrees)
 const float BOB_SPEED = 7.0;            // how fast she nods
-const int HEAD_LEAN  = 105;             // head tilt during a kiss
+const int HEAD_LEAN  = HEAD_REST - 15;  // head tilt during a kiss (follows the stem's lean)
 
 const int STEM_REST  = 90;              // stem upright
-const int STEM_LEAN  = 120;             // stem leaned toward the screen
-                                        // (if she leans the wrong way, try 60)
+const int STEM_LEAN  = STEM_REST - 30;  // stem leaned toward the screen
+                                        // (if she leans the wrong way, use STEM_REST + 30)
 const int IDLE_SWAY  = 2;               // tiny breathing sway in the dark
 
 // ---------- STATE ----------

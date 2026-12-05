@@ -7,6 +7,7 @@
   html, body { margin: 0; padding: 0; background: #0b0b0e; overflow: hidden; }
   canvas { display: block; }
 </style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400&display=swap">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.11.3/p5.min.js"></script>
 </head>
 <body>
@@ -21,11 +22,26 @@ const LIP = [196, 64, 138];        // the orchid's lip (labellum), deep magenta
 const CENTER = [246, 205, 120];    // small yellow throat
 const STEM = [120, 150, 110];      // orchid spike, muted green
 const LEAF = [96, 140, 104];       // broad leaves at the base
-const BUBBLE_HER = [70, 38, 54];   // physical flower's bubbles
-const BUBBLE_FRIEND = [38, 50, 70];// digital flower's bubbles (the audience)
-const TEXT_COLOR = [240, 232, 236];
-const FONT = 'Georgia';
-const LEAN_TOWARD = 1;             // 1 = leans right (physical flower on the right), -1 = left
+const BUBBLE_HER = [255, 196, 222];   // physical flower's glass: pink tint
+const BUBBLE_FRIEND = [255, 255, 255];// digital flower's glass (the audience): white
+const TEXT_COLOR = [246, 240, 244];   // light text, readable through the glass
+const FONT = 'Georgia';           // HUD font
+const BUBBLE_FONT = 'Inter';      // speech bubble font, sans serif (falls back to Helvetica)
+const BUBBLE_TEXT_SIZE = 16;
+const BUBBLE_LINE_H = 23;
+const BUBBLE_WRAP = 300;           // max text width inside a bubble (shrinks on small screens)
+const BUBBLE_PAD_X = 18;           // space between text and bubble edge, left/right
+const BUBBLE_PAD_Y = 11;           // and top/bottom
+const GLASS_TOP = 0.16;            // glass opacity at the top of a bubble (0 = invisible)
+const GLASS_BOTTOM = 0.07;         // and at the bottom
+const GLASS_EDGE = 0.6;            // brightness of the rim where it catches the light
+const BUBBLE_STAGGER = 48;         // extra room kept so a long message never spans the full column
+const FLOWER_SCALE = 1.3;          // size of the whole flower (1 = previous size)
+const TALK_DEGREES = 3;            // how far she sways side to side while talking
+const TALK_SECONDS = 1.1;          // one full left-right-left sway while talking
+const KISS_GROW = 0.3;             // kiss: how much bigger the head gets as it leans toward you
+const KISS_DIP = 0.12;             // kiss: how much shorter the stem looks as it tips forward
+const HEAD_SCALE = 0.78;           // size of the orchid head (1 = original)
 const MAX_BUBBLES = 4;             // last two exchanges
 
 // ===============================================================
@@ -35,7 +51,7 @@ let ws, connected = false;
 let serverState = 'resting';
 let motion = 'rest';               // digital flower's current motion
 let motionUntil = 0;
-let stemAngle = 0, headAngle = 0, presence = 0.15;
+let stemAngle = 0, headAngle = 0, forward = 0;   // forward: 0 = upright, 1 = leaning in to kiss
 let bubbles = [];
 let showHud = true;
 let particles = [];
@@ -49,7 +65,11 @@ function connect() {
   ws.onclose = () => { connected = false; setTimeout(connect, 2000); };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.type === 'state') serverState = msg.state;
+    if (msg.type === 'state') {
+      serverState = msg.state;
+      // lights on always clears the conversation, even if the reset was missed
+      if (msg.state === 'resting' && bubbles.some((b) => !b.vanish)) dissolve();
+    }
     if (msg.type === 'bubble') addBubble(msg.speaker, msg.text);
     if (msg.type === 'motion' && msg.who === 'friend') setMotion(msg.action);
     if (msg.type === 'reset') dissolve();
@@ -68,29 +88,48 @@ function setup() {
   createCanvas(windowWidth, windowHeight);
   angleMode(DEGREES);
   textFont(FONT);
-  connect();
+  // make sure the bubble font is ready before measuring any bubble text
+  document.fonts.load(`${BUBBLE_TEXT_SIZE}px "${BUBBLE_FONT}"`).finally(connect);
+}
+
+// Bubble text: left-aligned, positioned by hand
+function bubbleFont() {
+  textAlign(LEFT, BASELINE);
+  const ready = document.fonts.check(`${BUBBLE_TEXT_SIZE}px "${BUBBLE_FONT}"`);
+  textFont(ready ? BUBBLE_FONT : 'Helvetica');   // p5 adds the quotes itself
+  textStyle(NORMAL);
+  textSize(BUBBLE_TEXT_SIZE);
 }
 
 function draw() {
   background(...BG);
   const t = millis() / 1000;
 
-  // She is only really "here" in the dark
-  const targetPresence = serverState === 'resting' ? 0.12 : 1;
-  presence = lerp(presence, targetPresence, 0.03);
-
+  // She stands still unless she is talking or leaning in for a kiss.
+  // Lights on: stop right away and settle quickly back to upright.
+  const lightsOn = serverState === 'resting';
+  if (lightsOn) setMotion('rest');
   if (motionUntil && millis() > motionUntil) setMotion('rest');
 
-  // Where the flower wants to be
-  let stemGoal = sin(t * 0.7) * 2.2;                    // idle sway
-  let headGoal = sin(t * 0.9 + 1) * 3;
-  if (motion === 'bob')  headGoal = sin(t * 7) * 7;     // talking nods
-  if (motion === 'lean') { stemGoal = 16; headGoal = 14; }
+  // Talking: a quick, small side-to-side sway, head a beat behind the stem
+  // (Math.sin works in radians; p5's sin() is in degrees here because of angleMode)
+  let stemGoal = 0, headGoal = 0;
+  if (motion === 'bob') {
+    const w = TWO_PI / TALK_SECONDS;
+    stemGoal = Math.sin(t * w) * TALK_DEGREES;
+    headGoal = Math.sin(t * w - 0.9) * TALK_DEGREES * 0.8;
+  }
+  // Kiss: she leans forward, out of the screen toward the audience
+  const forwardGoal = motion === 'lean' ? 1 : 0;
 
-  stemAngle = lerp(stemAngle, stemGoal * LEAN_TOWARD, 0.04);
-  headAngle = lerp(headAngle, headGoal * LEAN_TOWARD, 0.1);
+  // lights on: snap back to upright in about a quarter second
+  stemAngle = lerp(stemAngle, stemGoal, lightsOn ? 0.25 : 0.12);
+  headAngle = lerp(headAngle, headGoal, lightsOn ? 0.25 : 0.12);
+  forward = lerp(forward, forwardGoal, lightsOn ? 0.25 : 0.05);
 
-  drawFlower(width * 0.32, height * 0.95, min(height * 0.55, 520), t);
+  // Left half of the screen is the flower; the right half is the conversation
+  // (the flower keeps its size; only its position follows the window)
+  drawFlower(width * 0.27, height * 0.96, min(height * 0.6, 560) * FLOWER_SCALE, t);
   updateBubbles();
   updateParticles();
   drawHud();
@@ -102,64 +141,55 @@ function draw() {
 let headPos = { x: 0, y: 0 };
 
 function drawFlower(baseX, baseY, h, t) {
-  const a = presence;
-  const breathe = 1 + sin(t * 1.3) * 0.015;
+  const S = FLOWER_SCALE;
+  // Leaning toward the viewer: the stem looks shorter (it points out of the
+  // screen), and the head comes closer, so it grows and tips its face down a little.
+  const f = forward;
+  const len = h * (1 - KISS_DIP * f);
 
   // Stem tip: rotate straight-up stem by stemAngle
-  const tipX = baseX + sin(stemAngle) * h;
-  const tipY = baseY - cos(stemAngle) * h;
+  const tipX = baseX + sin(stemAngle) * len;
+  const tipY = baseY - cos(stemAngle) * len;
   // Control point stays lower and straighter, so the stem curves
   const cX = baseX + sin(stemAngle * 0.35) * h * 0.55;
-  const cY = baseY - h * 0.55;
+  const cY = baseY - len * 0.55;
   headPos = { x: tipX, y: tipY };
 
-  drawingContext.shadowBlur = 25 * a;
-  drawingContext.shadowColor = `rgba(${PETAL.join(',')},${0.35 * a})`;
+  drawingContext.shadowBlur = 25 + 20 * f;                 // glows a little more up close
+  drawingContext.shadowColor = `rgba(${PETAL.join(',')},${0.35 + 0.2 * f})`;
 
   // Broad orchid leaves at the base (they stay put; only the spike moves)
   noStroke();
-  fill(...LEAF, 150 * a);
-  leaf(baseX, baseY - 6, -72, 1, 1.25);
-  leaf(baseX, baseY - 6, -108, 1, 1.15);
-  fill(...LEAF, 120 * a);
-  leaf(baseX, baseY - 10, -55, 1, 0.9);
+  fill(...LEAF);
+  leaf(baseX, baseY - 6, -60, 1, 1.2 * S);
+  leaf(baseX, baseY - 6, -120, 1, 1.1 * S);
 
   // Flower spike: thin and arching
   noFill();
-  stroke(...STEM, 210 * a);
-  strokeWeight(4);
+  stroke(...STEM);
+  strokeWeight(4 * S);
   bezier(baseX, baseY, cX, cY, cX, cY, tipX, tipY);
-
-  // Two small buds along the spike
-  noStroke();
-  fill(...PETAL, 150 * a);
-  for (const s of [0.72, 0.84]) {
-    const bx = bezierPoint(baseX, cX, cX, tipX, s);
-    const by = bezierPoint(baseY, cY, cY, tipY, s);
-    push();
-    translate(bx, by);
-    rotate(stemAngle + (s === 0.72 ? -35 : 30) + sin(t + s * 10) * 4);
-    ellipse(0, -10, 14, 22);
-    pop();
-  }
 
   // Orchid head
   push();
   translate(tipX, tipY);
   rotate(stemAngle * 0.8 + headAngle);
-  scale(breathe);
-  drawOrchid(t, a);
+  const near = 1 + KISS_GROW * f;                          // closer = bigger
+  scale(HEAD_SCALE * S * near, HEAD_SCALE * S * near * (1 - 0.14 * f)); // face tips toward us
+  drawOrchid(t);
   pop();
 
   drawingContext.shadowBlur = 0;
 }
 
-function drawOrchid(t, a) {
-  const flutter = (i) => sin(t * 0.8 + i) * 1.5;
+function drawOrchid(t) {
+  const flutter = () => 0;   // petals hold still
   noStroke();
+  // solid blush: petal color mixed with pink
+  const blush = PETAL.map((v, i) => lerp(v, BLUSH[i], 0.4));
 
   // 3 sepals: one on top, two angled down behind the petals
-  fill(...PETAL, 175 * a);
+  fill(...PETAL);
   for (const [ang, i] of [[0, 0], [128, 1], [-128, 2]]) {
     push();
     rotate(ang + flutter(i));
@@ -171,9 +201,9 @@ function drawOrchid(t, a) {
   for (const [ang, i] of [[72, 3], [-72, 4]]) {
     push();
     rotate(ang + flutter(i));
-    fill(...PETAL, 200 * a);
+    fill(...PETAL);
     ellipse(0, -46, 76, 82);
-    fill(...BLUSH, 70 * a);            // soft pink near the center
+    fill(...blush);              // soft pink near the center
     ellipse(0, -26, 40, 40);
     pop();
   }
@@ -182,19 +212,18 @@ function drawOrchid(t, a) {
   push();
   translate(0, 22);
   rotate(flutter(5));
-  fill(...LIP, 215 * a);
+  fill(...LIP);
   ellipse(-14, -4, 22, 26);            // side lobes
   ellipse(14, -4, 22, 26);
   ellipse(0, 14, 36, 34);              // front lobe
-  fill(...LIP, 255 * a);
   ellipse(-8, 28, 10, 12);             // little frills
   ellipse(8, 28, 10, 12);
-  fill(...CENTER, 230 * a);
+  fill(...CENTER);
   ellipse(0, -2, 14, 10);              // yellow throat
   pop();
 
   // Column (the tiny white center)
-  fill(255, 250, 252, 230 * a);
+  fill(...[255, 250, 252]);
   ellipse(0, 0, 14, 20);
 }
 
@@ -215,12 +244,13 @@ function leaf(x, y, ang, side, size = 1) {
 // BUBBLES: float up, fade, only the last two exchanges stay
 // ===============================================================
 function addBubble(speaker, text) {
-  textSize(22);
-  const lines = wrap(text, 300);
+  bubbleFont();
+  const lines = wrap(text, bubbleWrap());
+  // the bubble hugs its text, with even padding on every side
   const b = {
     speaker, lines,
-    w: max(...lines.map((l) => textWidth(l))) + 40,
-    h: lines.length * 30 + 26,
+    w: max(...lines.map((l) => textWidth(l))) + BUBBLE_PAD_X * 2,
+    h: lines.length * BUBBLE_LINE_H + BUBBLE_PAD_Y * 2,
     y: height * 0.78, alpha: 0, dying: false,
   };
   bubbles.push(b);
@@ -238,10 +268,11 @@ function updateBubbles() {
     stackY = b.targetY - 18;
   }
 
-  textSize(22);
-  textAlign(LEFT, TOP);
+  bubbleFont();
+  const colX = bubbleColumnX();
   for (const b of bubbles) {
-    if (b.dying) { b.alpha -= 4; b.y -= 1.2; }
+    if (b.vanish) b.alpha -= 40;                       // lights on: gone in a blink
+    else if (b.dying) { b.alpha -= 4; b.y -= 1.2; }    // old bubble drifting away
     else {
       b.y = lerp(b.y, b.targetY, 0.06);
       b.alpha = min(255, b.alpha + 6);
@@ -252,18 +283,86 @@ function updateBubbles() {
     const fade = b.fade ?? 1;            // dying bubbles keep their faded look
     const a = max(0, b.alpha) * fade;
 
-    const x = b.speaker === 'friend'
-      ? headPos.x + 70                     // next to the digital flower
-      : width - b.w - width * 0.06;        // her side (toward the physical flower)
+    // measure with the font actually being drawn, so the bubble always hugs the text
+    b.w = max(...b.lines.map((l) => textWidth(l))) + BUBBLE_PAD_X * 2;
+    // Her bubbles line up on the left edge of the column (toward the physical
+    // flower); the phone messages line up on the right edge. Text stays left-aligned.
+    const x = b.speaker === 'friend' ? width - bubbleMargin() - b.w : colX;
 
     const col = b.speaker === 'her' ? BUBBLE_HER : BUBBLE_FRIEND;
+    drawGlass(x, b.y, b.w, b.h, col, a / 255);
     noStroke();
-    fill(...col, a * 0.9);
-    rect(x, b.y, b.w, b.h, 20);
     fill(...TEXT_COLOR, a);
-    b.lines.forEach((l, i) => text(l, x + 20, b.y + 14 + i * 30));
+    // left-aligned lines, each vertically centered in its row
+    const lift = (textAscent() - textDescent()) / 2;
+    b.lines.forEach((l, i) => {
+      const lineMid = b.y + BUBBLE_PAD_Y + (i + 0.5) * BUBBLE_LINE_H;
+      text(l, x + BUBBLE_PAD_X, lineMid + lift);
+    });
   }
   bubbles = bubbles.filter((b) => b.alpha > 0 || !b.dying);
+}
+
+// Glass, in the style of Apple's app glass:
+// - a faint tinted body that fades from top to bottom, with a soft shadow
+// - a gentle sheen of light spreading from the top-left inside the glass
+// - a specular rim: bright where light catches the top-left and bottom-right
+//   corners, fading to almost nothing along the sides
+function drawGlass(x, y, w, h, col, k) {
+  const ctx = drawingContext;
+  const r = min(16, h / 2);
+  const c = col.join(',');
+  ctx.save();
+
+  // body
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+  const body = ctx.createLinearGradient(x, y, x, y + h);
+  body.addColorStop(0, `rgba(${c},${GLASS_TOP * k})`);
+  body.addColorStop(1, `rgba(${c},${GLASS_BOTTOM * k})`);
+  ctx.fillStyle = body;
+  ctx.shadowColor = `rgba(0,0,0,${0.35 * k})`;
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 6;
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+
+  // sheen inside the glass
+  ctx.clip();
+  const sx = x + w * 0.2;
+  const sheen = ctx.createRadialGradient(sx, y, 0, sx, y, max(w, h) * 0.9);
+  sheen.addColorStop(0, `rgba(255,255,255,${0.10 * k})`);
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(x, y, w, h);
+  ctx.restore();
+
+  // specular rim: a barely-there edge, plus light caught at two corners
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, r);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = `rgba(255,255,255,${0.05 * k})`;
+  ctx.stroke();
+  const R = max(34, h * 0.9);              // how far each corner's light spreads
+  for (const [cx, cy, s] of [[x, y, 1], [x + w, y + h, 0.55]]) {
+    const glint = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+    const peak = GLASS_EDGE * s * k;
+    glint.addColorStop(0, `rgba(255,255,255,${peak})`);
+    glint.addColorStop(0.4, `rgba(255,255,255,${peak * 0.3})`);   // quick falloff
+    glint.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.strokeStyle = glint;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// The conversation lives in the right half of the screen.
+function bubbleMargin() { return width * 0.05; }
+function bubbleColumnX() { return width * 0.5 + bubbleMargin(); }
+function bubbleWrap() {
+  const room = width * 0.5 - bubbleMargin() * 2 - BUBBLE_STAGGER - BUBBLE_PAD_X * 2;
+  return max(120, min(BUBBLE_WRAP, room));
 }
 
 function wrap(str, maxW) {
@@ -283,7 +382,7 @@ function wrap(str, maxW) {
 // LIGHTS ON: everything dissolves
 // ===============================================================
 function dissolve() {
-  for (const b of bubbles) b.dying = true;
+  for (const b of bubbles) { b.dying = true; b.vanish = true; }
   setMotion('rest');
   for (let i = 0; i < 60; i++) {
     particles.push({
@@ -308,8 +407,10 @@ function updateParticles() {
 // ===============================================================
 function drawHud() {
   if (!showHud) return;
-  textSize(12);
   textAlign(LEFT, BOTTOM);
+  textFont(FONT);
+  textStyle(NORMAL);
+  textSize(12);
   fill(255, 40);
   text(`${connected ? 'connected' : 'not connected'} · ${serverState} · D dim · L lights · B bob · K kiss · F fullscreen · H hide`, 14, height - 10);
 }

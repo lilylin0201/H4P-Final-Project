@@ -18,18 +18,13 @@ const PORT = process.env.PORT || 3000;
 const SERIAL_PATH = process.env.SERIAL_PATH || '';
 const MODEL = 'claude-haiku-5-5';
 
-// Her opening monologue, spoken every time the lights go down.
+// What she says when the lights go down (add more lines here if you ever want them).
 // action: "bob" = nods while talking, "lean" = leans in toward the screen
 const MONOLOGUE = [
-  { text: 'Is it dark already?', action: 'bob' },
-  { text: 'This was always our time to talk.', action: 'bob' },
-  { text: 'I miss you.', action: 'bob' },
-  { text: 'I still save you the morning sun.', action: 'bob' },
-  { text: 'Sometimes I lean over, just in case.', action: 'lean' },
-  { text: 'Are you there?', action: 'bob' },
+  { text: 'Hey, are you there?', action: 'bob' },
 ];
 
-const PAUSE_BEFORE_MONOLOGUE_MS = 1500; // after lights dim
+const PAUSE_BEFORE_MONOLOGUE_MS = 0;    // after lights dim: 0 = she speaks right away
 const PAUSE_BETWEEN_LINES_MS = 2000;
 const FRIEND_TO_HER_PAUSE_MS = 1800;    // she "hears" before she answers
 const LEAN_HOLD_MS = 4000;              // how long a kiss lasts
@@ -42,9 +37,32 @@ Speak in short, tender lines, never more than 12 words.
 You are hopeful, a little shy, and sometimes you forget she is gone.
 When she answers, you are overjoyed and disbelieving, like "I knew you were back."
 If she asks for a kiss, you lean in, sometimes shy, sometimes aching because you cannot reach her.
+If she says something unrelated (a random question, a joke, small talk, nonsense), answer it
+briefly and warmly in your own voice, as a flower would see it, then gently bring the talk
+back to the two of you: the dark, the light you shared, how much you missed her.
 Never mention being an AI, a program, or a screen. Never use emoji.
 Respond ONLY with JSON, nothing else: {"text": "...", "action": "bob" | "lean" | "rest"}
 Use "lean" only for longing or a kiss. Use "bob" for normal talking.`;
+
+// Screens every audience message before it reaches the screen.
+const MODERATION_PROMPT = `You screen short messages typed by audience members on their phones
+during a gentle art installation about grief: they speak to a flower who lost her friend.
+Block a message only if it is:
+- sexual or sexually suggestive
+- violent, threatening, or gory
+- hateful, or uses slurs or attacks a group of people
+- harassment, insults, or blatantly mean or cruel (toward anyone, including the flower)
+- encouraging self-harm or suicide
+Allow everything else, including: off-topic or random messages, questions about anything,
+jokes, nonsense, small talk, sad or grieving messages, talk of death or loss in a mourning
+sense, and mild playful teasing.
+Respond ONLY with JSON: {"allowed": true} or {"allowed": false}`;
+
+// Quick local check: blocks obvious cases instantly, and is the only check
+// if the API key is missing or the API is down.
+const BLOCKLIST = /\b(fuck\w*|shit\w*|bitch\w*|cunt\w*|dick|cock|pussy|porn\w*|nudes?|sex\w*|horny|rape\w*|kill (you|yourself|u)|kys|go die)\b/i;
+
+const MODERATION_REJECTED = 'That message can\'t be sent. Try saying something else to her.';
 
 // Used if the API key is missing or the API fails, so the piece never breaks.
 const BACKUP_REPLIES = [
@@ -143,14 +161,66 @@ async function setupSerial() {
     const parser = port.pipe(new ReadlineParser({ delimiter: '\n' }));
     parser.on('data', (line) => {
       const cmd = line.trim().toUpperCase();
-      if (cmd === 'DARK') onDark();
-      if (cmd === 'LIGHT') onLight();
+      arduino.lastHeard = Date.now();
+      if (cmd.startsWith('LEVEL')) {
+        const [, level, darkBelow, lightAbove] = cmd.split(/\s+/).map(Number);
+        Object.assign(arduino, { level, darkBelow, lightAbove });
+        return;
+      }
+      if (cmd === 'DARK' || cmd === 'LIGHT') {
+        arduino.says = cmd;
+        // Announce only real changes (the board repeats its state every second)
+        const changes = (cmd === 'DARK') === (state === 'resting');
+        if (changes) {
+          console.log(`\n[arduino] ${cmd} received at ${clock()}`
+            + `  (light reading ${arduino.level ?? '?'})`
+            + `  -> ${cmd === 'DARK' ? 'she starts talking' : 'everything resets'}`);
+        }
+        if (cmd === 'DARK') onDark();
+        if (cmd === 'LIGHT') onLight();
+        return;
+      }
+      if (cmd) console.log(`[arduino] said: ${line.trim()}`);   // anything unexpected
     });
-    port.on('open', () => console.log(`Arduino connected on ${SERIAL_PATH}`));
+    port.on('open', () => {
+      console.log(`Arduino connected on ${SERIAL_PATH}`);
+      startArduinoStatus();
+    });
     port.on('error', (e) => console.log('Serial error:', e.message));
   } catch (e) {
     console.log('Could not open Arduino:', e.message);
   }
+}
+
+// Live feedback in the terminal: what the light sensor reads right now,
+// and a warning if the board has gone quiet.
+const ARDUINO_STATUS_MS = 2000;   // how often to print the reading (0 = never)
+const arduino = { lastHeard: 0, level: null, darkBelow: null, lightAbove: null, says: null };
+
+function clock() {
+  return new Date().toLocaleTimeString([], { hour12: false });
+}
+
+function startArduinoStatus() {
+  if (!ARDUINO_STATUS_MS) return;
+  setInterval(() => {
+    const quietFor = (Date.now() - arduino.lastHeard) / 1000;
+    if (!arduino.lastHeard || quietFor > 3) {
+      console.log(`[arduino] ${clock()}  nothing received for ${arduino.lastHeard ? quietFor.toFixed(0) + 's' : 'since connecting'}.`
+        + ' Is the sketch uploaded, and the Arduino IDE Serial Monitor closed?');
+      return;
+    }
+    if (arduino.level == null) {
+      console.log(`[arduino] ${clock()}  board says ${arduino.says ?? '?'} (no light readings: set REPORT_LEVEL = true in the sketch)`);
+      return;
+    }
+    const { level, darkBelow, lightAbove } = arduino;
+    const zone = level < darkBelow ? 'DARK zone'
+      : level > lightAbove ? 'LIGHT zone'
+      : 'in between (no change triggers here)';
+    console.log(`[arduino] ${clock()}  light ${level}  |  dark below ${darkBelow}, light above ${lightAbove}`
+      + `  |  ${zone}  |  board says ${arduino.says ?? '?'}  |  server: ${state}`);
+  }, ARDUINO_STATUS_MS);
 }
 
 function toArduino(cmd) {
@@ -224,7 +294,7 @@ function remember(speaker, text) {
 // AUDIENCE (the digital friend)
 // ---------------------------------------------------------------
 
-function handleAudience(ws, msg) {
+async function handleAudience(ws, msg) {
   if (state === 'resting') {
     send(ws, { type: 'notice', text: 'She only talks in the dark.' });
     return;
@@ -237,6 +307,16 @@ function handleAudience(ws, msg) {
     const text = msg.text.trim().slice(0, MAX_MESSAGE_LENGTH);
     if (!text) return;
     item = { kind: 'message', text };
+
+    // Screen it before it can reach the screen
+    send(ws, { type: 'notice', text: 'Sending...' });
+    const mySession = session;
+    if (!(await isAllowed(text))) {
+      console.log(`[blocked] ${text}`);
+      send(ws, { type: 'rejected', text, notice: MODERATION_REJECTED });
+      return;
+    }
+    if (mySession !== session || state === 'resting') return;  // lights came on meanwhile
   } else {
     return;
   }
@@ -286,6 +366,29 @@ async function processQueue() {
 const client = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null;
 if (!client) console.log('No ANTHROPIC_API_KEY: using backup replies.');
 
+// true = the message may be shown. Uses the local blocklist first, then Claude.
+// If the API fails, only the blocklist applies, so the piece keeps running.
+async function isAllowed(text) {
+  if (BLOCKLIST.test(text)) return false;
+  if (!client) return true;
+  try {
+    const res = await client.messages.create({
+      model: MODEL,
+      max_tokens: 1024,
+      output_config: { effort: 'low' },   // a quick yes/no, keep it fast
+      system: MODERATION_PROMPT,
+      messages: [{ role: 'user', content: `Message: ${JSON.stringify(text)}` }],
+    });
+    if (res.stop_reason === 'refusal') return false;
+    const raw = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
+    const match = raw.match(/\{[\s\S]*\}/);
+    return JSON.parse(match ? match[0] : raw).allowed === true;
+  } catch (e) {
+    console.log('Moderation error, using blocklist only:', e.message);
+    return true;
+  }
+}
+
 async function askClaude(isKiss) {
   const backup = isKiss ? pick(BACKUP_KISS_REPLIES) : pick(BACKUP_REPLIES);
   if (!client) return backup;
@@ -308,7 +411,8 @@ async function askClaude(isKiss) {
   try {
     const res = await client.messages.create({
       model: MODEL,
-      max_tokens: 150,
+      max_tokens: 1024,                  // room for the model's thinking plus her short line
+      output_config: { effort: 'low' },  // short replies: keep it quick
       system: SYSTEM_PROMPT + '\n\nEarlier tonight, before she answered, you said:\n'
         + MONOLOGUE.map((l) => `"${l.text}"`).join(' '),
       messages,
@@ -330,6 +434,8 @@ async function askClaude(isKiss) {
 // KEYBOARD TESTING (type into the terminal)
 //   d = lights dim   l = lights on
 //   m = send a test message   k = send a test kiss
+//   o = off-topic test message (should get a reply that steers back)
+//   x = mean test message (should be blocked)
 // ---------------------------------------------------------------
 
 function setupKeyboard() {
@@ -343,6 +449,8 @@ function setupKeyboard() {
     if (key.name === 'l') onLight();
     if (key.name === 'm') handleAudience(fake, { type: 'message', text: 'I miss you too.' });
     if (key.name === 'k') handleAudience(fake, { type: 'kiss' });
+    if (key.name === 'o') handleAudience(fake, { type: 'message', text: 'What is your favorite pizza topping?' });
+    if (key.name === 'x') handleAudience(fake, { type: 'message', text: 'You are pathetic and ugly, nobody misses you.' });
   });
 }
 
@@ -362,7 +470,8 @@ server.listen(PORT, async () => {
   for (const ip of localAddresses()) {
     console.log(`Audience phones (same Wi-Fi): http://${ip}:${PORT}/phone.html`);
   }
-  console.log('Keyboard: d = dim, l = lights on, m = test message, k = test kiss\n');
+  console.log('Keyboard: d = dim, l = lights on, m = test message, k = test kiss,');
+  console.log('          o = off-topic test, x = mean test (should be blocked)\n');
   await setupSerial();
   setupKeyboard();
 });
